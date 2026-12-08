@@ -391,6 +391,7 @@ const currentCrew = '썬데이서울';
 /* Inventory auth is page-memory only; never stored or returned by the server. */
 let inventoryAuth=null,inventoryOutcomeUnknown=false,inventoryReauthPending=false;
 const inventoryRows=new WeakMap();
+let inventoryReviewRevision=0;
 function inventoryRequireReauth(){
  inventoryAuth=null;inventoryReauthPending=true;lastValidated=null;
  if(mode==='review')enterEdit();
@@ -410,13 +411,17 @@ function inventoryRowFields(box){
  return {row_id:state?.id||'',row_revision:state?.revision||0,variant_id:box.dataset.inventoryVariant||'',color:box.dataset.inventoryColor||''};
 }
 function inventoryMessage(data){
- const messages={SUPPLIER_RESPONSE_UNKNOWN:'상품 페이지를 확인하지 못했습니다. 현재 열리는 상품 상세 주소인지 확인해 주세요.',PRODUCT_URL_DENIED:'온유어마크 상품 상세 주소를 확인해 주세요. 이 주소로는 옵션을 조회할 수 없습니다.',SOLD_OUT:'선택한 옵션이 품절되었습니다. 주문은 접수되지 않았습니다.',STOCK_UNKNOWN:'재고를 확인하지 못해 주문이 접수되지 않았습니다.',VARIANT_IDENTITY_MISMATCH:'상품 옵션이 변경되었습니다. 다시 선택해 주세요.',REQUOTE_REQUIRED:'가격이나 주문 내용이 변경되었습니다. 다시 검토해 주세요.',MEMBER_DENIED:'회원 정보를 다시 인증해 주세요.',MEMBER_REAUTH_REQUIRED:'회원 정보를 다시 인증해 주세요.',CREW_MISMATCH:'소속 정보를 다시 인증해 주세요.'};
+ const messages={MANUAL_PRODUCT_RESELECT:'상품 정보가 변경되었습니다. 상품을 다시 선택해 주세요.',MANUAL_PRODUCT_INACTIVE:'현재 선택한 상품을 주문할 수 없습니다. 상품을 다시 선택해 주세요.',SUPPLIER_RESPONSE_UNKNOWN:'상품 페이지를 확인하지 못했습니다. 현재 열리는 상품 상세 주소인지 확인해 주세요.',PRODUCT_URL_DENIED:'온유어마크 상품 상세 주소를 확인해 주세요. 이 주소로는 옵션을 조회할 수 없습니다.',SOLD_OUT:'선택한 옵션이 품절되었습니다. 주문은 접수되지 않았습니다.',STOCK_UNKNOWN:'재고를 확인하지 못해 주문이 접수되지 않았습니다.',VARIANT_IDENTITY_MISMATCH:'상품 옵션이 변경되었습니다. 다시 선택해 주세요.',REQUOTE_REQUIRED:'가격이나 주문 내용이 변경되었습니다. 다시 검토해 주세요.',MEMBER_DENIED:'회원 정보를 다시 인증해 주세요.',MEMBER_REAUTH_REQUIRED:'회원 정보를 다시 인증해 주세요.',CREW_MISMATCH:'소속 정보를 다시 인증해 주세요.'};
  return messages[data?.code]||'상품과 주문 정보를 확인하지 못해 접수되지 않았습니다. 다시 검토해 주세요.';
 }
 function inventoryInstallRow(box){
  const url=box.querySelector('input[name="product_url"]'),size=box.querySelector('input[name="size"]'),select=box.querySelector('select[name="inventory_variant"]'),hint=box.querySelector('[data-inventory-note]');
  const state={id:'item_'+itemSeq,revision:0,variants:[]};inventoryRows.set(box,state);
- function reset(){state.revision++;state.variants=[];box.dataset.inventoryVariant='';box.dataset.inventoryColor='';size.value='';select.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='구매 가능한 옵션을 확인해 주세요';select.appendChild(option);select.disabled=true;lastValidated=null;}
+ function invalidateReview(){
+  inventoryReviewRevision++;
+  lastValidated=null;
+ }
+ function reset(){state.revision++;state.variants=[];box.dataset.inventoryVariant='';box.dataset.inventoryColor='';size.value='';select.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='구매 가능한 옵션을 확인해 주세요';select.appendChild(option);select.disabled=true;invalidateReview();}
  function mode(){
   reset();const manual=box.querySelector('input[name^="product_mode_"]:checked')?.value==='manual';size.style.display=manual?'':'none';size.readOnly=!manual;select.style.display=manual?'none':'';
   hint.textContent=manual?'사전 판매 상품은 공급처 재고 조회 대상이 아닙니다.':'구매 가능 표시는 재고 확보를 보장하지 않습니다. 품절·취소될 수 있습니다.';
@@ -434,11 +439,11 @@ function inventoryInstallRow(box){
   }catch(e){if(state.revision===revision)hint.textContent=e.message;}
  });
  select.addEventListener('change',()=>{
-  const variant=state.variants.find(v=>v.variant_id===select.value);box.dataset.inventoryVariant=variant?.variant_id||'';box.dataset.inventoryColor=variant?.color||'';size.value=variant?.size||'';lastValidated=null;
+  const variant=state.variants.find(v=>v.variant_id===select.value);box.dataset.inventoryVariant=variant?.variant_id||'';box.dataset.inventoryColor=variant?.color||'';size.value=variant?.size||'';invalidateReview();
  });
  box.querySelectorAll('input[name^="product_mode_"]').forEach(r=>r.addEventListener('change',mode));
- box.querySelector('input[name="qty"]').addEventListener('input',()=>{lastValidated=null;});
- box.querySelector('select[name="manual_keyword"]').addEventListener('change',()=>{lastValidated=null;});
+ box.querySelector('input[name="qty"]').addEventListener('input',invalidateReview);
+ box.querySelector('select[name="manual_keyword"]').addEventListener('change',invalidateReview);
  mode();
 }
 
@@ -796,11 +801,26 @@ async function loadManualProducts(){
 }
 function manualOptionsHTML(){
   let html = '<option value="">상품을 선택하세요</option>';
-  MANUAL_PRODUCTS.forEach(p => {
-    const kw = esc(p.keyword || '');
-    const nm = esc(p.product_name || p.keyword || '');
-    const priceTxt = (p.original_price && Number(p.original_price) > 0) ? ` (${krw(p.original_price)})` : '';
-    html += `<option value="${kw}">${nm}${priceTxt}</option>`;
+  const counts = new Map();
+  const idCounts = new Map();
+  for (const product of MANUAL_PRODUCTS) {
+    const keyword = String(product.keyword || '');
+    counts.set(keyword, (counts.get(keyword) || 0) + 1);
+    const id = String(product.manual_product_id || '');
+    if (id) idCounts.set(id, (idCounts.get(id) || 0) + 1);
+  }
+  MANUAL_PRODUCTS.forEach(product => {
+    const keyword = String(product.keyword || '');
+    const id = String(product.manual_product_id || '');
+    const value = id ? 'id:' + id : 'legacy:' + keyword;
+    const unavailable = id ? idCounts.get(id) !== 1 : counts.get(keyword) > 1;
+    const name = product.product_name || keyword;
+    const productCode = String(product.code ?? '').trim();
+    const sku = productCode ? ' · ' + productCode : '';
+    const price = Number(product.original_price) > 0 ? ' (' + krw(product.original_price) + ')' : '';
+    const hint = unavailable ? ' · 다시 선택 필요' : '';
+    html += '<option value="' + esc(value) + '" data-keyword="' + esc(keyword) + '" data-manual-product-id="' + esc(id) +
+      '" data-product-code="' + esc(productCode) + '"' + (unavailable ? ' disabled' : '') + '>' + esc(name + sku + price + hint) + '</option>';
   });
   return html;
 }
@@ -809,8 +829,17 @@ function applyManualProductsToAllRows(){
     const sel = box.querySelector('select[name="manual_keyword"]');
     if(sel){
       const cur = sel.value;
+      const previous = sel.selectedOptions[0]?.dataset;
       sel.innerHTML = manualOptionsHTML();
-      if(cur) sel.value = cur;
+      if (cur) {
+        sel.value = cur;
+        const selected = sel.selectedOptions[0];
+        if (!selected || selected.disabled || selected.dataset.keyword !== previous?.keyword ||
+            selected.dataset.productCode !== previous?.productCode) {
+          sel.value = '';
+          sel.dispatchEvent(new Event('change'));
+        }
+      }
     }
     const manualRadio = box.querySelector('input[name^="product_mode_"][value="manual"]');
     if(manualRadio) manualRadio.disabled = false;
@@ -975,14 +1004,15 @@ function buildPayload(){
     const product_url = product_mode === 'url'
       ? ($q('input[name="product_url"]').value || '').trim()
       : '';
-    const manual_keyword = product_mode === 'manual'
-      ? ($q('select[name="manual_keyword"]').value || '').trim()
-      : '';
+    const manualOption = product_mode === 'manual' ? $q('select[name="manual_keyword"]').selectedOptions[0] : null;
+    const manual_keyword = manualOption && !manualOption.disabled ? manualOption.dataset.keyword || '' : '';
+    const manual_product_id = manualOption && !manualOption.disabled ? manualOption.dataset.manualProductId || '' : '';
     return {
       ...inventoryRowFields(box),
       product_mode,
       product_url,
       manual_keyword,
+      ...(manual_product_id ? {manual_product_id} : {}),
       qty: Number($q('input[name="qty"]').value || 1),
       size: ($q('input[name="size"]').value || '').trim(),
       notes: ($q('input[name="notes"]').value || '').trim(),
@@ -1028,6 +1058,9 @@ async function doValidate(){
   const vReq = validateRequired(payload);
   if (!vReq.ok) { alert(vReq.msg); return; }
 
+  const reviewedInventoryRevision = inventoryReviewRevision;
+  const selectedProductCodes = $$('#items .item-box').map(box =>
+    box.querySelector('select[name="manual_keyword"]')?.selectedOptions[0]?.dataset.productCode || '');
   isValidating = true;
   btn.disabled = true;
   btn.textContent = '주문 검토 중입니다...';
@@ -1043,6 +1076,23 @@ async function doValidate(){
     const data = await res.json().catch(()=>null);
     if(!data){ throw new Error('No JSON response'); }
 
+    if (reviewedInventoryRevision !== inventoryReviewRevision) {
+      out.textContent = '상품 옵션이 변경되었습니다. 주문을 다시 검토해 주세요.';
+      btn.textContent = '주문 검토하기';
+      return;
+    }
+    const quotedItems = data.groups?.[0]?.items;
+    const selectedItems = payload.groups[0].items;
+    const manualMismatch = selectedItems.some((item, index) => item.product_mode === 'manual' &&
+      (quotedItems?.[index]?.row_id !== item.row_id || quotedItems?.[index]?.manual_keyword !== item.manual_keyword ||
+       (item.manual_product_id && quotedItems?.[index]?.manual_product_id !== item.manual_product_id) ||
+       String(quotedItems?.[index]?.product_code ?? '').trim() !== selectedProductCodes[index]));
+    if (!res.ok || data.ok !== true || manualMismatch) {
+      lastValidated = null;
+      out.textContent = inventoryMessage(manualMismatch && data.ok === true ? {code:'MANUAL_PRODUCT_RESELECT'} : data);
+      btn.textContent = '주문 검토하기';
+      return;
+    }
     lastValidated = data;
     renderOrderCard(data);
     enterReview();

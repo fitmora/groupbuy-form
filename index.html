@@ -414,13 +414,33 @@ function inventoryMessage(data){
  const messages={MANUAL_PRODUCT_RESELECT:'상품 정보가 변경되었습니다. 상품을 다시 선택해 주세요.',MANUAL_PRODUCT_INACTIVE:'현재 선택한 상품을 주문할 수 없습니다. 상품을 다시 선택해 주세요.',SUPPLIER_RESPONSE_UNKNOWN:'상품 페이지를 확인하지 못했습니다. 현재 열리는 상품 상세 주소인지 확인해 주세요.',PRODUCT_URL_DENIED:'온유어마크 상품 상세 주소를 확인해 주세요. 이 주소로는 옵션을 조회할 수 없습니다.',SOLD_OUT:'선택한 옵션이 품절되었습니다. 주문은 접수되지 않았습니다.',STOCK_UNKNOWN:'재고를 확인하지 못해 주문이 접수되지 않았습니다.',VARIANT_IDENTITY_MISMATCH:'상품 옵션이 변경되었습니다. 다시 선택해 주세요.',REQUOTE_REQUIRED:'가격이나 주문 내용이 변경되었습니다. 다시 검토해 주세요.',MEMBER_DENIED:'회원 정보를 다시 인증해 주세요.',MEMBER_REAUTH_REQUIRED:'회원 정보를 다시 인증해 주세요.',CREW_MISMATCH:'소속 정보를 다시 인증해 주세요.'};
  return messages[data?.code]||'상품과 주문 정보를 확인하지 못해 접수되지 않았습니다. 다시 검토해 주세요.';
 }
+function inventoryRecognizesProductURL(value){
+ const prefix=value.match(/^https:\/\/onyourmark-running\.com(?::443)?(?=\/)/i);
+ if(value.length>2000||!prefix||/[\s\\\u0000-\u001f\u007f]/u.test(value))return false;
+ const rawPath=value.slice(prefix[0].length).split(/[?#]/,1)[0];
+ if(rawPath.split('/').some(segment=>/^(?:\.|%2e){1,2}$/i.test(segment)))return false;
+ let address;
+ try{address=new URL(value);}catch{return false;}
+ if(address.protocol!=='https:'||address.hostname!=='onyourmark-running.com'||address.username||address.password||address.port||address.hash)return false;
+ const itemCodes=address.searchParams.getAll('item_code');
+ if(itemCodes.length>1||(itemCodes.length===1&&!/^P[A-Z0-9]{11}$/.test(itemCodes[0])))return false;
+ const ids=address.searchParams.getAll('product_no');
+ const productId=/^[1-9][0-9]{0,11}$/;
+ if(address.pathname==='/product/detail.html'){
+  const categories=address.searchParams.getAll('cate_no');
+  return ids.length===1&&productId.test(ids[0])&&categories.length<=1&&categories.every(id=>productId.test(id));
+ }
+ const match=address.pathname.match(/^\/product\/([^/?#]+)\/([1-9][0-9]{0,11})(?:\/category\/[1-9][0-9]{0,11}\/display\/[1-9][0-9]{0,2})?\/?$/);
+ if(!match||ids.length>1||(ids.length===1&&ids[0]!==match[2]))return false;
+ try{return /^[\p{L}\p{N}_~-]+$/u.test(decodeURIComponent(match[1]));}catch{return false;}
+}
 function inventoryInstallRow(box){
  const url=box.querySelector('input[name="product_url"]');
  const size=box.querySelector('input[name="size"]');
  const select=box.querySelector('select[name="inventory_variant"]');
  const unverifiedSize=box.querySelector('[data-inventory-unverified-size]');
  const hint=box.querySelector('[data-inventory-note]');
- const state={id:'item_'+itemSeq,revision:0,variants:[]};
+ const state={id:'item_'+itemSeq,revision:0,variants:[],lookupUnknown:false};
  inventoryRows.set(box,state);
 
  function invalidateReview(){
@@ -430,6 +450,7 @@ function inventoryInstallRow(box){
  function reset(){
   state.revision++;
   state.variants=[];
+  state.lookupUnknown=false;
   box.dataset.inventoryVariant='';
   box.dataset.inventoryColor='';
   size.value='';
@@ -452,8 +473,10 @@ function inventoryInstallRow(box){
   hint.textContent=manual?'사전 판매 상품은 공급처 재고 조회 대상이 아닙니다.':'구매 가능 표시는 재고 확보를 보장하지 않습니다. 품절·취소될 수 있습니다.';
  }
  function showUnverified(message){
+  if(!inventoryRecognizesProductURL(url.value.trim())){hint.textContent=message;return;}
+  state.lookupUnknown=true;
   unverifiedSize.hidden=false;
-  hint.textContent=message+' 사이즈는 직접 입력할 수 있지만 구매 가능한 옵션이 확인될 때까지 주문할 수 없습니다.';
+  hint.textContent=message+' 직접 입력한 사이즈는 검토할 수 있습니다. 재고 확인 전에는 주문할 수 없습니다.';
  }
  const optionLabel=v=>[v.size,v.color].filter(Boolean).join(' · ');
 
@@ -469,12 +492,21 @@ function inventoryInstallRow(box){
   hint.textContent='구매 가능한 옵션을 확인 중입니다…';
   try{
    const response=await fetch(OPTIONS_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(inventoryRequestBody({product_url:requested}))});
-   const data=await response.json();
    if(!current())return;
-   const productSoldOut=data?.code==='SOLD_OUT';
+   if(response.status===401||response.status===403){
+    hint.textContent=inventoryMessage({code:'MEMBER_REAUTH_REQUIRED'});
+    return;
+   }
+   const data=await response.json().catch(()=>null);
+   if(!current())return;
+   const productSoldOut=response.ok&&data?.code==='SOLD_OUT';
    const variants=data?.product?.variants;
    if(!productSoldOut&&(!response.ok||data?.ok!==true||!Array.isArray(variants))){
-    showUnverified(inventoryMessage(data));
+    const unavailableCodes=['PRODUCT_URL_DENIED','SUPPLIER_RESPONSE_UNKNOWN','SUPPLIER_TIMEOUT','SUPPLIER_BODY_LIMIT','INVENTORY_TIMEOUT',
+      'STOCK_UNKNOWN','STOCK_PARSE_UNKNOWN','VARIANT_IDENTITY_UNKNOWN','SKU_IDENTITY_UNKNOWN','PRODUCT_PRICE_UNKNOWN'];
+    const message=data?.code==='SOLD_OUT' ? '상품 옵션을 조회하지 못했습니다.' : inventoryMessage(data);
+    if(unavailableCodes.includes(data?.code)||(!data?.code&&(response.ok||response.status>=500)))showUnverified(message);
+    else hint.textContent=message;
     return;
    }
    const visible=Array.isArray(variants)?variants.filter(v=>v&&!v.hidden):[];
@@ -500,8 +532,9 @@ function inventoryInstallRow(box){
     showUnverified('구매 가능한 옵션의 재고를 확인하지 못했습니다.');
    }
   }catch(e){
-   if(current())showUnverified(e?.code==='MEMBER_REAUTH_REQUIRED'
-    ? inventoryMessage(e) : '상품 옵션을 조회하지 못했습니다.');
+   if(!current())return;
+   if(e?.code==='MEMBER_REAUTH_REQUIRED')hint.textContent=inventoryMessage(e);
+   else showUnverified('상품 옵션을 조회하지 못했습니다.');
   }
  });
  select.addEventListener('change',()=>{
@@ -984,7 +1017,7 @@ function createItemRow(idx){
         <label>사이즈 *</label>
         <input name="size" class="control" type="text" placeholder="예: 285 / 100" oninput="this.value = this.value.toUpperCase();" />
         <select name="inventory_variant" class="control" disabled><option value="">구매 가능한 옵션을 확인해 주세요</option></select>
-        <input data-inventory-unverified-size class="control" type="text" hidden aria-label="확인되지 않은 사이즈 직접 입력" placeholder="사이즈 직접 입력 (재고 미확인)" />
+        <input data-inventory-unverified-size class="control" type="text" maxlength="60" hidden aria-label="확인되지 않은 사이즈 직접 입력" placeholder="사이즈 직접 입력 (재고 미확인)" />
         <span data-inventory-note class="hint" aria-live="polite"></span>
       </div>
       <div class="col-discount">
@@ -1097,7 +1130,7 @@ function buildPayload(){
   });
   return { groups: [{ ...buyer, items }] };
 }
-function validateRequired(payload){
+function validateRequired(payload, pendingSizes){
   const g = payload?.groups?.[0];
   if (!g || !g.name || !g.email || !g.address_base) return { ok:false, msg:'주문자 정보를 모두 입력해 주세요.' };
   if (!g.address_detail) return { ok:false, msg:'상세주소를 입력해 주세요.' };
@@ -1110,7 +1143,7 @@ function validateRequired(payload){
     }else{
       if(!/^https?:\/\//i.test(it.product_url)) return { ok:false, msg:`#${i+1} 상품 URL을 확인해 주세요.` };
     }
-    if(it.product_mode==='url'&&(!it.variant_id||!it.size))return {ok:false,msg:'구매 가능한 상품 옵션을 선택해 주세요.'};
+    if(it.product_mode==='url'&&(!it.variant_id||!it.size)&&!pendingSizes[i])return {ok:false,msg:'구매 가능한 상품 옵션을 선택해 주세요.'};
     if(!it.discount_mode) return { ok:false, msg:`#${i+1} 할인 항목을 선택해 주세요.` };
   }
   return { ok:true };
@@ -1128,8 +1161,25 @@ async function doValidate(){
   }
 
   const payload = buildPayload();
-  const vReq = validateRequired(payload);
+  const pendingSizes = $$('#items .item-box').map((box, index) => {
+    if (payload.groups[0].items[index].product_mode !== 'url' || !inventoryRows.get(box)?.lookupUnknown) return '';
+    const entered = box.querySelector('[data-inventory-unverified-size]').value.trim();
+    return entered.length <= 60 ? entered : '';
+  });
+  const vReq = validateRequired(payload, pendingSizes);
   if (!vReq.ok) { alert(vReq.msg); return; }
+  if (pendingSizes.some(Boolean)) {
+    try { inventoryAuthBody(); }
+    catch (error) { out.textContent = inventoryMessage(error); return; }
+    lastValidated = null;
+    out.textContent = '';
+    const pending = pendingSizes.map((size, index) =>
+      size ? `<li>${index + 1}번째 상품 사이즈: ${esc(size)} (재고 미확인)</li>` : '').join('');
+    result.innerHTML = `<div class="card"><h3>입력 내용 검토</h3>
+      <ul>${pending}</ul><p>재고를 확인한 뒤 가격을 확인하고 주문할 수 있습니다. 아직 주문이 접수되지 않았습니다.</p></div>`;
+    enterReview();
+    return;
+  }
 
   const reviewedInventoryRevision = inventoryReviewRevision;
   const selectedProductCodes = $$('#items .item-box').map(box =>

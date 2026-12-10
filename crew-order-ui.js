@@ -123,6 +123,7 @@
   function refresh() {
     const reviewing = isReview();
     const confirm = byId('confirmBtn');
+    const estimateReview = reviewing && result.firstElementChild?.hasAttribute('data-estimate-review');
     const completed = reviewing && reviewHeader.textContent === '주문 완료';
     app.dataset.uiPhase = reviewing ? (confirm ? 'review' : 'review-error') : 'edit';
     if (completed) app.dataset.uiPhase = 'complete';
@@ -149,7 +150,7 @@
     setText(productStep.preview, productSummary);
     setText(reviewStep.status, completed ? '접수 완료' : reviewing ? (confirm ? '금액 확인' : '확인 필요') : '대기 중');
     setText(reviewStep.preview, reviewing ? '아래 검토 결과를 확인해 주세요.' : '주문 검토 후 가격을 확인할 수 있습니다.');
-    setText(actionTitle, completed ? '주문이 접수되었습니다.' : reviewing ? '주문 정보와 최종 금액을 확인해 주세요.' : activeStep === 0 ? '먼저 주문자 정보를 입력해 주세요.' : productSummary);
+    setText(actionTitle, completed ? '주문이 접수되었습니다.' : reviewing ? (estimateReview ? '견적 결과를 확인해 주세요.' : '주문 정보와 최종 금액을 확인해 주세요.') : activeStep === 0 ? '먼저 주문자 정보를 입력해 주세요.' : productSummary);
     setText(actionNote, reviewing ? '수정이 필요하면 주문 수정하기를 눌러 주세요.' : '최종 금액은 주문 검토 후 표시됩니다.');
     if (reviewing !== wasReview) {
       wasReview = reviewing;
